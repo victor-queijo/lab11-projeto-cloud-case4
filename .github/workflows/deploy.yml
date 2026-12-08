@@ -1,4 +1,4 @@
-name: CI/CD - Deploy PagaJa na AWS EC2
+name: CI/CD - Deploy Docker PagaJa na AWS EC2
 
 on:
   push:
@@ -7,30 +7,36 @@ on:
   workflow_dispatch:
 
 jobs:
-  validate:
-    name: CI - Validação da Aplicação
+  ci-docker-build:
+    name: CI - Validação e Build Docker
     runs-on: ubuntu-latest
     steps:
       - name: Checkout do repositório
         uses: actions/checkout@v4
 
-      - name: Verificar arquivos obrigatórios do Case 4
+      - name: Verificar arquivos obrigatórios (index.html e Dockerfile)
         run: |
           test -f "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html"
-          test -f "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/setup-ec2.sh"
-          echo "Arquivos principais encontrados com sucesso."
-
-      - name: Validar conteúdo do index.html e sintaxe do setup-ec2.sh
-        run: |
+          test -f "Dockerfile"
           grep -q "PagaJá" "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html"
           grep -q "INSTANCE_LABEL" "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html"
-          grep -q 'id="host"' "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html"
-          bash -n "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/setup-ec2.sh"
-          echo "Validação concluída sem erros."
+          echo "Arquivos e marcadores validados com sucesso."
 
-  deploy:
-    name: CD - Deploy na Instância EC2
-    needs: validate
+      - name: Build da imagem Docker a partir do Dockerfile
+        run: |
+          docker build -t pagaja-onepage:latest .
+
+      - name: Smoke Test do container Docker
+        run: |
+          docker run -d --name pagaja-ci-test -p 8080:80 -e INSTANCE_LABEL="ci-docker-ok" pagaja-onepage:latest
+          sleep 2
+          curl -fsS http://127.0.0.1:8080/ | grep -q "ci-docker-ok"
+          docker rm -f pagaja-ci-test
+          echo "Smoke test do container concluído com sucesso."
+
+  cd-deploy-ec2:
+    name: CD - Deploy Container Docker na EC2
+    needs: ci-docker-build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout do repositório
@@ -43,20 +49,63 @@ jobs:
           chmod 600 ~/.ssh/id_ec2_deploy
           ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts
 
-      - name: Enviar arquivos para a EC2 via SCP
-        run: |
-          ssh -i ~/.ssh/id_ec2_deploy "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" "mkdir -p /home/${{ secrets.EC2_USER }}/case4_pagaja"
-          scp -i ~/.ssh/id_ec2_deploy \
-            "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html" \
-            "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/setup-ec2.sh" \
-            "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/home/${{ secrets.EC2_USER }}/case4_pagaja/"
-
-      - name: Executar publicação no Nginx via SSH
+      - name: Enviar Dockerfile e aplicação para a EC2 via SCP
         run: |
           ssh -i ~/.ssh/id_ec2_deploy "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" \
-            "chmod +x /home/${{ secrets.EC2_USER }}/case4_pagaja/setup-ec2.sh && sudo /home/${{ secrets.EC2_USER }}/case4_pagaja/setup-ec2.sh"
+            "mkdir -p /home/${{ secrets.EC2_USER }}/pagaja-docker/11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja"
+          scp -i ~/.ssh/id_ec2_deploy \
+            "Dockerfile" \
+            ".dockerignore" \
+            "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/home/${{ secrets.EC2_USER }}/pagaja-docker/"
+          scp -i ~/.ssh/id_ec2_deploy \
+            "11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/index.html" \
+            "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}:/home/${{ secrets.EC2_USER }}/pagaja-docker/11.1_ProjetoCloud_TurmaA/onepages/case4_pagaja/"
+
+      - name: Build e subida do container Docker na porta 80 (EC2)
+        run: |
+          ssh -i ~/.ssh/id_ec2_deploy "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+
+          if ! command -v docker >/dev/null 2>&1; then
+            echo "Instalando Docker na instância EC2..."
+            sudo apt-get update -y
+            sudo apt-get install -y docker.io
+            sudo systemctl enable --now docker
+          fi
+
+          # Libera a porta 80 caso o Nginx nativo esteja ativo
+          sudo systemctl stop nginx 2>/dev/null || true
+          sudo systemctl disable nginx 2>/dev/null || true
+
+          # Obtém o Instance ID da EC2 via IMDSv2 para o rótulo no rodapé
+          IMDS_TOKEN=$(curl -sS --connect-timeout 2 -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" || true)
+          INSTANCE_ID=""
+          if [ -n "$IMDS_TOKEN" ]; then
+            INSTANCE_ID=$(curl -sS --connect-timeout 2 -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "http://169.254.169.254/latest/meta-data/instance-id" || true)
+          fi
+          if [ -n "$INSTANCE_ID" ]; then
+            INSTANCE_LABEL="ec2-pagaja ($INSTANCE_ID)"
+          else
+            INSTANCE_LABEL="$(hostname)"
+          fi
+
+          cd /home/ubuntu/pagaja-docker
+          sudo docker build -t pagaja-onepage:latest .
+          sudo docker rm -f pagaja-web 2>/dev/null || true
+          sudo docker run -d \
+            --name pagaja-web \
+            --restart unless-stopped \
+            -p 80:80 \
+            -e INSTANCE_LABEL="$INSTANCE_LABEL" \
+            pagaja-onepage:latest
+
+          sudo docker ps --filter name=pagaja-web
+          REMOTE
 
       - name: Health Check HTTP na porta 80
         run: |
+          sleep 3
           curl -fsS --max-time 15 "http://${{ secrets.EC2_HOST }}/" | grep -q "PagaJá"
-          echo "Deploy validado com sucesso em http://${{ secrets.EC2_HOST }}/"
+          curl -fsS --max-time 15 "http://${{ secrets.EC2_HOST }}/" | grep -q "ec2-pagaja"
+          echo "Container Docker validado com sucesso em http://${{ secrets.EC2_HOST }}/"

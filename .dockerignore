@@ -1,0 +1,9 @@
+.git
+.github
+evidencias
+*.pem
+*.key
+*.log
+*.pdf
+.env
+.env.*
