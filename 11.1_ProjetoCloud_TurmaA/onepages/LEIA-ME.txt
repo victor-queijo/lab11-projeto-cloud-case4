@@ -1,0 +1,13 @@
+ONE-PAGES POR CASE — Computação em Nuvem (distribuição aos alunos)
+TURMA A
+==================================================================
+Entregue a cada grupo APENAS a pasta do seu case. Cada pasta tem um
+arquivo index.html autocontido, pronto para publicar em um servidor
+web (ex.: Amazon EC2). Veja o briefing no documento LAB11.
+
+  case4_pagaja     -> PagaJá                 (Fintech / Meios de Pagamento)
+
+
+No final do index.html há a constante INSTANCE_LABEL e um rodapé que
+mostra qual instância serviu a página — use isso para visualizar o
+servidor AWS.

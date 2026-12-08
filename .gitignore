@@ -1,0 +1,33 @@
+# Chaves, credenciais e segredos
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+.env
+.env.*
+credentials
+*credentials*
+secrets/
+
+# Arquivos temporários e logs
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDEs e editores
+.vscode/
+.idea/
+
+# Dependências e caches comuns
+node_modules/
+__pycache__/
+*.pyc
